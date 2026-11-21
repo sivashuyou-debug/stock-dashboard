@@ -16,11 +16,19 @@
     {"symbol": "9984.T", "name": "ソフトバンクG",  "group": "日本株", "news": "ソフトバンクグループ 株価"},
     {"symbol": "8306.T", "name": "三菱UFJ FG",     "group": "日本株", "news": "三菱UFJ 株価"},
     {"symbol": "6861.T", "name": "キーエンス",     "group": "日本株", "news": "キーエンス 株価"},
+    {"symbol": "8035.T", "name": "東京エレクトロン", "group": "日本株", "news": "東京エレクトロン 株価"},
+    {"symbol": "8058.T", "name": "三菱商事",       "group": "日本株", "news": "三菱商事 株価"},
+    {"symbol": "7011.T", "name": "三菱重工業",     "group": "日本株", "news": "三菱重工 株価"},
+    {"symbol": "9983.T", "name": "ファーストリテイリング", "group": "日本株", "news": "ファーストリテイリング 株価"},
+    {"symbol": "7974.T", "name": "任天堂",         "group": "日本株", "news": "任天堂 株価"},
     {"symbol": "AAPL",   "name": "Apple",          "group": "米国株", "news": "アップル 株価"},
     {"symbol": "MSFT",   "name": "Microsoft",      "group": "米国株", "news": "マイクロソフト 株価"},
     {"symbol": "NVDA",   "name": "NVIDIA",         "group": "米国株", "news": "エヌビディア 株価"},
     {"symbol": "AMZN",   "name": "Amazon",         "group": "米国株", "news": "アマゾン 株価"},
-    {"symbol": "GOOGL",  "name": "Alphabet",       "group": "米国株", "news": "アルファベット グーグル 株価"}
+    {"symbol": "GOOGL",  "name": "Alphabet",       "group": "米国株", "news": "アルファベット グーグル 株価"},
+    {"symbol": "META",   "name": "Meta",           "group": "米国株", "news": "メタ 株価"},
+    {"symbol": "TSLA",   "name": "Tesla",          "group": "米国株", "news": "テスラ 株価"},
+    {"symbol": "AVGO",   "name": "Broadcom",       "group": "米国株", "news": "ブロードコム 株価"}
   ],
   "screen_universe": [
     ["8316.T", "三井住友FG"],
