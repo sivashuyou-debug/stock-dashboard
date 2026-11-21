@@ -159,6 +159,30 @@
   .smallbtn { background: rgba(255,255,255,.05); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 3px 9px; font: inherit; font-size: 12px; cursor: pointer; }
   .addform textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font: inherit; }
   @media (max-width: 700px) { .addform label { flex: 1 1 40%; } .addform input, .addform select { width: 100%; } }
+  /* 見やすさ：上がった／下がったをはっきり、スマホは押しやすく */
+  .card .row .num { font-weight: 700; padding: 1px 8px; border-radius: 6px; }
+  .card .row .num.up { background: rgba(34,211,154,.14); }
+  .card .row .num.down { background: rgba(255,77,106,.14); }
+  .card .row .num.up::before { content: "▲ "; font-size: 10px; }
+  .card .row .num.down::before { content: "▼ "; font-size: 10px; }
+  @media (max-width: 700px) {
+    body { font-size: 15px; }
+    h1 { font-size: 20px; }
+    .views { position: sticky; top: 0; z-index: 20; flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px 14px; padding: 8px 16px;
+      background: rgba(7,9,14,.92); backdrop-filter: blur(8px); scrollbar-width: none; }
+    .views::-webkit-scrollbar { display: none; }
+    .tabs button, .ranges button { padding: 10px 14px; font-size: 14px; white-space: nowrap; min-height: 42px; }
+    .grid { gap: 8px; }
+    .card { padding: 12px 12px 8px; }
+    .card .name { font-size: 15px; }
+    .card .price { font-size: 21px; }
+    .card .row .num { font-size: 14px; }
+    .detail, .hold, .tool { padding: 14px 14px; }
+    .big { font-size: 26px; }
+    table.sig td { padding: 10px 6px; }
+    .news a { font-size: 15px; }
+    #c-cmp { height: 300px !important; }
+  }
 </style>
 </head>
 <body>
@@ -179,6 +203,7 @@
       <div class="grid" id="grid"></div>
       <section class="detail panel" id="detail"></section>
     </div>
+    <section class="tool panel" data-view="cmp" id="cmp" hidden></section>
     <section class="tool panel" data-view="ask" id="ask" hidden></section>
     <section class="tool panel" data-view="test" id="test" hidden></section>
     <section class="tool panel" data-view="screen" id="screen" hidden></section>
@@ -929,7 +954,52 @@ function renderAsk() {
 }
 
 // ---------------------------------------------------------------- 画面の切り替えと初期表示
-const VIEWS = [["home", "ホーム"], ["ask", "質問箱"], ["test", "サイン検証"], ["screen", "絞り込み"], ["calc", "損切り計算"], ["log", "取引記録"]];
+// ---------------------------------------------------------------- 銘柄の比較
+const CMP_COLORS = ["#4f8cff", "#ffb547", "#22d39a", "#ff6bd6"];
+const CMP_RANGES = [[21, "1ヶ月"], [63, "3ヶ月"], [126, "6ヶ月"], [260, "1年"]];
+let cmpSel = null, cmpRange = 63, cmpChart = null;
+function loadCmp() { try { return JSON.parse(localStorage.getItem("cmp-v1") || "null"); } catch { return null; } }
+function renderCmp() {
+  const el = document.getElementById("cmp");
+  if (!cmpSel) cmpSel = (loadCmp() || ["^N225", "^GSPC", "7203.T"]).filter(s => DATA.tickers.some(t => t.symbol === s));
+  const opts = (cur) => `<option value="">（なし）</option>` + [...new Set(DATA.tickers.map(t => t.group))].map(g =>
+    `<optgroup label="${esc(g)}">${DATA.tickers.filter(t => t.group === g).map(t => `<option value="${esc(t.symbol)}" ${t.symbol === cur ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</optgroup>`).join("");
+  el.innerHTML = `<h2>銘柄の比較</h2>
+    <div class="muted">最大4つの銘柄を選ぶと、期間の最初を0%として「何％上がった・下がったか」を同じグラフに並べます。値段の大きさが違う銘柄どうしでも比べられます。</div>
+    <div class="addform">${[0, 1, 2, 3].map(i => `<label><span><i style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${CMP_COLORS[i]};margin-right:4px"></i>銘柄${i + 1}</span><select data-i="${i}">${opts(cmpSel[i])}</select></label>`).join("")}</div>
+    <div class="ranges">${CMP_RANGES.map(r => `<button class="${r[0] === cmpRange ? "on" : ""}" data-r="${r[0]}">${r[1]}</button>`).join("")}</div>
+    <div id="c-cmp" style="height:340px"></div>
+    <div class="tbl-wrap" style="margin-top:12px"><table class="ht" style="min-width:0">
+      <tr><th>銘柄</th><th>期間の変化</th><th>期間の最高から</th><th>今の値</th></tr>
+      ${cmpSel.filter(Boolean).map((s, i) => {
+        const t = DATA.tickers.find(x => x.symbol === s); if (!t) return "";
+        const d = t.daily.filter(r => r[4] != null).slice(-cmpRange); if (d.length < 2) return "";
+        const ch = (d[d.length - 1][4] / d[0][4] - 1) * 100, hi = Math.max(...d.map(r => r[4])), dd = (d[d.length - 1][4] / hi - 1) * 100;
+        const ci = cmpSel.indexOf(s);
+        return `<tr><td><i style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${CMP_COLORS[ci]};margin-right:6px"></i>${esc(t.name)}</td>
+          <td class="num ${tone(ch)}">${ch > 0 ? "▲" : ch < 0 ? "▼" : ""}${pct(ch)}</td><td class="num ${tone(dd)}">${pct(dd)}</td><td class="num">${fmt(t.last)}</td></tr>`;
+      }).join("")}
+    </table></div>
+    <div class="assume">日足の終値で計算しています。「期間の最高から」は、期間中にいちばん高かった終値から今どれだけ下がっているかです。為替や指数も同じように％で比べています（円建て・ドル建ての違いは考えていません）。</div>`;
+  el.querySelectorAll("select[data-i]").forEach(s => s.onchange = () => {
+    cmpSel[+s.dataset.i] = s.value; try { localStorage.setItem("cmp-v1", JSON.stringify(cmpSel)); } catch {} renderCmp();
+  });
+  el.querySelectorAll(".ranges button").forEach(b => b.onclick = () => { cmpRange = +b.dataset.r; renderCmp(); });
+  if (cmpChart) { cmpChart.remove(); cmpChart = null; }
+  if (typeof LightweightCharts === "undefined") { document.getElementById("c-cmp").innerHTML = `<div class="empty">チャート部品を読み込めませんでした</div>`; return; }
+  if (el.hidden) return;
+  cmpChart = LightweightCharts.createChart(document.getElementById("c-cmp"), { ...baseOpts(false), localization: { locale: "ja-JP", dateFormat: "yyyy/MM/dd", priceFormatter: v => (v > 0 ? "+" : "") + v.toFixed(1) + "%" } });
+  cmpSel.forEach((s, i) => {
+    const t = s && DATA.tickers.find(x => x.symbol === s); if (!t) return;
+    const d = t.daily.filter(r => r[4] != null).slice(-cmpRange); if (d.length < 2) return;
+    const ser = cmpChart.addLineSeries({ color: CMP_COLORS[i], lineWidth: 2, priceLineVisible: false, title: t.name });
+    ser.setData(d.map(r => ({ time: r[0], value: (r[4] / d[0][4] - 1) * 100 })));
+    if (i === cmpSel.findIndex(Boolean)) ser.createPriceLine({ price: 0, color: css("--muted"), lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+  });
+  cmpChart.timeScale().fitContent();
+}
+
+const VIEWS = [["home", "ホーム"], ["cmp", "比較"], ["ask", "質問箱"], ["test", "サイン検証"], ["screen", "絞り込み"], ["calc", "損切り計算"], ["log", "取引記録"]];
 let view = "home";
 function showView(v) {
   view = v;
@@ -937,6 +1007,7 @@ function showView(v) {
   document.getElementById("views").innerHTML = VIEWS.map(x => `<button class="${x[0] === v ? "on" : ""}" data-v="${x[0]}">${x[1]}</button>`).join("");
   document.querySelectorAll("#views button").forEach(b => b.onclick = () => showView(b.dataset.v));
   document.querySelectorAll("main [data-view]").forEach(e => e.hidden = e.dataset.view !== v);
+  if (v === "cmp" && DATA) renderCmp();
 }
 
 if (!DATA) {
