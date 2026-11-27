@@ -153,7 +153,7 @@
   .ans summary { cursor: pointer; color: var(--accent); font-size: 13px; }
   .curve svg { width: 100%; height: 70px; display: block; margin: 6px 0 12px; }
   table.ht td .sub { color: var(--muted); font-size: 12px; }
-  table.ht td.left, table.ht th.left { text-align: left; white-space: normal; }
+  table.ht td.left, table.ht th.left { text-align: left; white-space: normal; min-width: 120px; }
   .sortable th[data-k] { cursor: pointer; }
   .sortable th[data-k]:hover { color: var(--text); }
   .smallbtn { background: rgba(255,255,255,.05); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 3px 9px; font: inherit; font-size: 12px; cursor: pointer; }
@@ -209,6 +209,7 @@
     <section class="tool panel" data-view="screen" id="screen" hidden></section>
     <section class="tool panel" data-view="calc" id="calc" hidden></section>
     <section class="tool panel" data-view="log" id="log" hidden></section>
+    <section class="tool panel" data-view="money" id="money" hidden></section>
   </main>
   <aside class="panel">
     <h3>世界のマーケットニュース</h3>
@@ -999,7 +1000,119 @@ function renderCmp() {
   cmpChart.timeScale().fitContent();
 }
 
-const VIEWS = [["home", "ホーム"], ["cmp", "比較"], ["ask", "質問箱"], ["test", "サイン検証"], ["screen", "絞り込み"], ["calc", "損切り計算"], ["log", "取引記録"]];
+// ---------------------------------------------------------------- 資金配分（ケリー基準）と破産確率
+let moneySrc = "manual";
+function loadMoney() { try { return JSON.parse(localStorage.getItem("money-v1") || "{}"); } catch { return {}; } }
+function saveMoney(m) { try { localStorage.setItem("money-v1", JSON.stringify(m)); } catch {} }
+const kelly = (p, b) => p - (1 - p) / b;  // 1回の損切りで失ってよい資金の割合
+function rng(seed) {  // 毎回同じ結果になる乱数（表示が更新のたびに揺れないように）
+  return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+function simMoney(p, b, r, n, ruinAt, runs = 2000) {
+  // 毎回「今の資金 × r」を損切りの損失額とし、勝てば b 倍の利益、負ければその額を失う
+  const rand = rng(20261127), finals = [], dds = [];
+  let ruined = 0;
+  for (let k = 0; k < runs; k++) {
+    let cap = 1, peak = 1, dd = 0;
+    for (let i = 0; i < n; i++) {
+      cap *= rand() < p ? 1 + b * r : 1 - r;
+      if (cap > peak) peak = cap;
+      dd = Math.max(dd, 1 - cap / peak);
+      if (cap <= 1 - ruinAt) { ruined++; break; }
+    }
+    finals.push(cap); dds.push(dd);
+  }
+  finals.sort((x, y) => x - y); dds.sort((x, y) => x - y);
+  const at = (a, q) => a[Math.min(a.length - 1, Math.floor(a.length * q))];
+  return { ruin: ruined / runs * 100, loss: finals.filter(x => x < 1).length / runs * 100,
+    med: at(finals, 0.5), p10: at(finals, 0.1), p90: at(finals, 0.9), dd: at(dds, 0.5) };
+}
+function moneySources() {
+  const list = [["manual", "自分で入力する"]];
+  const t = loadTrades().map(tradePL);
+  if (t.length) list.push(["log", `取引記録（${t.length}回）`]);
+  (DATA.backtest?.strategies || []).forEach(st => ["日本株", "米国株"].forEach(g => {
+    if (DATA.backtest.items.some(i => i.group === g)) list.push([`bt:${g}:${st.key}`, `サイン検証：${g}まとめ・${st.name}（20営業日）`]);
+  }));
+  return list;
+}
+function sourceStats(src) {  // 勝率(%)と損益比を返す
+  if (src === "log") {
+    const s = logStats(loadTrades().map(tradePL));
+    return s.n && s.avgW && s.avgL ? { p: s.win, b: s.avgW / -s.avgL, n: s.n } : null;
+  }
+  const [, g, key] = src.split(":");
+  const r = btRow(DATA.backtest.items.filter(i => i.group === g), key, 20, btAmount, true);
+  return r.n && r.avgW && r.avgL ? { p: r.win, b: r.avgW / -r.avgL, n: r.n } : null;
+}
+function renderMoney() {
+  const el = document.getElementById("money"), m = loadMoney();
+  const srcs = moneySources();
+  if (!srcs.some(s => s[0] === moneySrc)) moneySrc = "manual";
+  const st = moneySrc === "manual" ? null : sourceStats(moneySrc);
+  const p0 = st ? st.p.toFixed(1) : (m.p ?? 50), b0 = st ? st.b.toFixed(2) : (m.b ?? 1.5);
+  el.innerHTML = `<h2>資金配分と破産確率</h2>
+    <div class="muted">勝率と損益比から、1回の取引で資金の何%まで損してよいか（ケリー基準）を計算し、続けた場合の資金の増え方と破産の確率をシミュレーションします。</div>
+    <div class="addform">
+      <label style="flex:1 1 100%">勝率と損益比のもと<select id="m-src">${srcs.map(s => `<option value="${esc(s[0])}" ${s[0] === moneySrc ? "selected" : ""}>${esc(s[1])}</option>`).join("")}</select></label>
+      <label>勝率（%）<input id="m-p" type="number" inputmode="decimal" min="1" max="99" step="any" value="${p0}" ${st ? "readonly" : ""}></label>
+      <label>損益比（平均の勝ち÷平均の負け）<input id="m-b" type="number" inputmode="decimal" min="0.1" step="any" value="${b0}" ${st ? "readonly" : ""}></label>
+      <label>資金（円）<input id="m-cap" type="number" inputmode="numeric" min="1" value="${m.capital ?? loadCalc().capital ?? 10000}"></label>
+      <label>取引回数<input id="m-n" type="number" inputmode="numeric" min="10" max="1000" step="10" value="${m.n ?? 100}"></label>
+      <label>撤退ライン（資金が何%減ったら）<input id="m-ruin" type="number" inputmode="numeric" min="10" max="90" step="5" value="${m.ruin ?? 50}"></label>
+    </div>
+    ${moneySrc !== "manual" && !st ? `<div class="msg">このデータでは勝ちと負けの両方がそろっていないため計算できません。</div>` : ""}
+    ${st && st.n < 30 ? `<div class="msg">もとになった取引は${st.n}回です。30回未満の勝率は偶然の影響が大きく、計算結果も大きくずれる可能性があります。</div>` : ""}
+    <div id="m-out"></div>
+    <div class="assume"><b>計算の前提：</b>
+      <ul><li>どの取引も「損切りで決めた額を失う」か「その損益比倍の利益を得る」かのどちらかになる、単純化したモデルです。実際の損益はばらつき、株価が飛ぶと損切り額より大きく負けることがあります</li>
+      <li>毎回、その時点の資金に対して同じ割合を張る（勝てば張る額が増え、負ければ減る）計算です</li>
+      <li>取引どうしは無関係と仮定しています。実際には暴落時に同時に負けやすいため、破産確率はこれより高くなりがちです</li>
+      <li>2,000通りのシミュレーション結果で、1〜2%程度の誤差があります。サイン検証から取った数字は、保有期間20営業日・手数料込みの平均の勝ち／負けを使っています</li>
+      <li>ケリー基準は勝率と損益比が正確にわかっている場合の最適値です。推定には誤差があるため、実際はその半分（ハーフケリー）以下が一般的です</li></ul></div>`;
+  const out = el.querySelector("#m-out");
+  const compute = () => {
+    const v = id => parseFloat(el.querySelector(id).value);
+    const p = v("#m-p") / 100, b = v("#m-b"), cap = v("#m-cap"), n = Math.round(v("#m-n")), ruin = v("#m-ruin") / 100;
+    if (!(p > 0 && p < 1 && b > 0 && cap > 0 && n >= 10 && n <= 1000 && ruin >= 0.1 && ruin <= 0.9)) {
+      out.innerHTML = `<div class="msg">勝率は1〜99%、取引回数は10〜1000回、撤退ラインは10〜90%の範囲で入力してください</div>`; return;
+    }
+    saveMoney({ ...(moneySrc === "manual" ? { p: p * 100, b } : { p: m.p, b: m.b }), capital: cap, n, ruin: ruin * 100 });
+    const f = kelly(p, b), ev = p * b - (1 - p);
+    if (f <= 0) {
+      out.innerHTML = `<div class="results"><div><div class="k">1回の期待値（損切り額を1とした場合）</div><div class="v down">${ev.toFixed(2)}</div></div></div>
+        <div class="msg">期待値が${ev < 0 ? "マイナス" : "ゼロ"}なので、ケリー基準では「張らない」が答えになります。${ev < 0 ? "どれだけ張る額を小さくしても、続けるほど資金は減っていく計算です。" : "続けても資金は増えず、手数料の分だけ減っていきます。"}</div>`; return;
+    }
+    const levels = [[0.01, "1%"], [0.02, "2%"], [f / 4, "ケリーの1/4"], [f / 2, "ハーフケリー"], [f, "フルケリー"], [Math.min(f * 2, 0.95), "ケリーの2倍（張りすぎ）"]]
+      .filter(([r]) => r > 0 && r < 1);
+    out.innerHTML = `<div class="results">
+        <div><div class="k">1回の期待値（損切り額を1とした場合）</div><div class="v up">+${ev.toFixed(2)}</div></div>
+        <div><div class="k">フルケリー</div><div class="v">${(f * 100).toFixed(1)}%</div><div class="muted">損切り1回の損失 ${yen(cap * f)}</div></div>
+        <div><div class="k">ハーフケリー</div><div class="v">${(f * 50).toFixed(1)}%</div><div class="muted">損切り1回の損失 ${yen(cap * f / 2)}</div></div>
+      </div>
+      <h3>張り方ごとのシミュレーション（${n}回取引した場合）</h3>
+      <div class="tbl-wrap"><table class="ht" style="min-width:680px"><thead><tr>
+        <th class="left">1回の損失の上限</th><th>撤退ラインに届く確率</th><th>資金が減って終わる確率</th><th>最終資金（中央値）</th><th>運が悪い10%</th><th>運が良い10%</th><th>途中の最大の落ち込み</th><th></th>
+      </tr></thead><tbody>${levels.map(([r, label]) => {
+        const s = simMoney(p, b, r, n, ruin);
+        return `<tr><td class="left">${label}<div class="sub">資金の${(r * 100).toFixed(1)}%（${yen(cap * r)}）</div></td>
+          <td class="${s.ruin >= 5 ? "down" : ""}">${s.ruin.toFixed(1)}%</td><td>${s.loss.toFixed(0)}%</td>
+          <td class="${tone(s.med - 1)}">${yen(cap * s.med)}</td><td class="${tone(s.p10 - 1)}">${yen(cap * s.p10)}</td><td class="${tone(s.p90 - 1)}">${yen(cap * s.p90)}</td>
+          <td class="down">−${(s.dd * 100).toFixed(0)}%</td>
+          <td><button class="smallbtn" data-risk="${Math.max(1, Math.floor(cap * r))}">損切り計算に使う</button></td></tr>`;
+      }).join("")}</tbody></table></div>
+      <div class="muted" style="margin-top:6px">「途中の最大の落ち込み」は、資金が一番多かったときからどれだけ減ったか（中央値）です。張りすぎると、期待値がプラスでも資金が増えにくくなることを確かめられます。</div>`;
+    out.querySelectorAll("[data-risk]").forEach(btn => btn.onclick = () => {
+      saveCalc({ ...loadCalc(), capital: cap, risk: +btn.dataset.risk }); renderCalc(); showView("calc");
+    });
+  };
+  el.querySelector("#m-src").onchange = e => { moneySrc = e.target.value; renderMoney(); };
+  el.querySelectorAll("input").forEach(i => i.onchange = compute);
+  compute();
+}
+
+const VIEWS = [["home", "ホーム"], ["cmp", "比較"], ["ask", "質問箱"], ["test", "サイン検証"], ["screen", "絞り込み"], ["calc", "損切り計算"], ["money", "資金配分"], ["log", "取引記録"]];
 let view = "home";
 function showView(v) {
   view = v;
@@ -1008,6 +1121,7 @@ function showView(v) {
   document.querySelectorAll("#views button").forEach(b => b.onclick = () => showView(b.dataset.v));
   document.querySelectorAll("main [data-view]").forEach(e => e.hidden = e.dataset.view !== v);
   if (v === "cmp" && DATA) renderCmp();
+  if (v === "money" && DATA) renderMoney();  // 取引記録の変更を反映するため、開くたびに作り直す
 }
 
 if (!DATA) {
