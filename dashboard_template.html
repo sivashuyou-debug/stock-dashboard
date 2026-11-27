@@ -633,6 +633,7 @@ const FILTERS = [
   ["rsi", "RSI 30以下", s => s.rsi != null && s.rsi <= 30],
   ["up", "上昇トレンド", s => s.trend === "上昇"],
   ["gc", "20日以内にゴールデンクロス", s => s.gcDays != null],
+  ["drop", "今日5%以上急落", s => s.fired && s.fired.drop === 0],
   ["earn", "決算まで2週間以内", s => s.earn && s.earn <= new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)],
 ];
 let scrOn = new Set(), scrKey = "chg", scrDir = -1;
@@ -695,7 +696,8 @@ function renderCalc() {
   if (!q) { el.innerHTML = `<div class="empty">データがありません</div>`; return; }
   const atr = q.atr ?? (DATA.screen || []).find(s => s.symbol === calcSym)?.atr;
   const round = v => isJPY(calcSym) ? Math.round(v) : Math.round(v * 100) / 100;
-  const stopDefault = atr ? round(q.last * (1 - atr * 2 / 100)) : "";
+  const mult = saved.mult ?? 2;  // 損切り幅＝1日の平均的な値動きの何倍か
+  const stopDefault = atr ? round(q.last * (1 - atr * mult / 100)) : "";
   el.innerHTML = `<h2>損切りと株数の計算</h2>
     <div class="muted">「1回の取引で失ってよい金額」から、買える株数を逆算します。</div>
     <div class="addform">
@@ -704,15 +706,16 @@ function renderCalc() {
       <label>1回の許容損失（円）<input id="c-risk" type="number" inputmode="numeric" min="0" value="${saved.risk ?? 500}"></label>
       <label>買値<input id="c-buy" type="number" inputmode="decimal" min="0" step="any" value="${round(q.last)}"></label>
       <label>損切り価格<input id="c-stop" type="number" inputmode="decimal" min="0" step="any" value="${stopDefault}"></label>
+      <label>損切り幅（値動きの何倍）<input id="c-mult" type="number" inputmode="decimal" min="0.5" max="10" step="0.5" value="${mult}"></label>
       <label>利益と損失の比率<input id="c-rr" type="number" inputmode="decimal" min="0.1" step="0.5" value="${saved.rr ?? 2}"></label>
     </div>
     <div id="c-out"></div>
-    <div class="assume">損切り価格の初期値は「買値 − 1日の平均的な値動き${atr ? `（約${atr.toFixed(1)}%）` : ""}の2倍」です。株価が急に動くと、損切り価格より不利な値段で売れることがあり、損失が許容額を超える場合があります。手数料はマネックスのワン株（買付無料、売却0.55%・最低52円）、米国株は計1.16%で計算し、税金は含みません。米国株は現在のドル円で換算しています。</div>`;
+    <div class="assume">損切り価格の初期値は「買値 − 1日の平均的な値動き${atr ? `（約${atr.toFixed(1)}%）` : ""}の${mult}倍」です（倍率を変えると損切り価格を入れ直します）。株価が急に動くと、損切り価格より不利な値段で売れることがあり、損失が許容額を超える場合があります。手数料はマネックスのワン株（買付無料、売却0.55%・最低52円）、米国株は計1.16%で計算し、税金は含みません。米国株は現在のドル円で換算しています。</div>`;
   const out = el.querySelector("#c-out");
   const compute = () => {
     const v = id => parseFloat(el.querySelector(id).value);
     const inp = { symbol: calcSym, buy: v("#c-buy"), stop: v("#c-stop"), risk: v("#c-risk"), capital: v("#c-cap"), rr: v("#c-rr") };
-    saveCalc({ capital: inp.capital, risk: inp.risk, rr: inp.rr });
+    saveCalc({ capital: inp.capital, risk: inp.risk, rr: inp.rr, mult });
     if (![inp.buy, inp.stop, inp.risk, inp.capital, inp.rr].every(x => x > 0)) { out.innerHTML = `<div class="msg">すべての欄に数字を入れてください</div>`; return; }
     if (inp.stop >= inp.buy) { out.innerHTML = `<div class="msg">損切り価格は買値より低くしてください</div>`; return; }
     const r = sizePosition(inp), cur = isJPY(calcSym) ? "¥" : "$";
@@ -737,6 +740,12 @@ function renderCalc() {
   };
   el.querySelectorAll("input").forEach(i => i.oninput = compute);
   el.querySelector("#c-sym").onchange = e => { calcSym = e.target.value; renderCalc(); };
+  const multEl = el.querySelector("#c-mult");
+  multEl.oninput = null;
+  multEl.onchange = () => {  // 倍率を変えたら損切り価格を入れ直す
+    const m = parseFloat(multEl.value);
+    if (m > 0) { saveCalc({ ...loadCalc(), mult: m }); renderCalc(); }
+  };
   compute();
 }
 
@@ -885,7 +894,8 @@ function askAnswer(sym, sell) {
   let sizeHtml = "";
   if (!sell && q.atr) {
     const c = loadCalc(), capital = c.capital ?? 10000, risk = c.risk ?? 500, rr = c.rr ?? 2;
-    const stop = jp ? Math.round(q.last * (1 - q.atr * 2 / 100)) : Math.round(q.last * (1 - q.atr * 2 / 100) * 100) / 100;
+    const mult = c.mult ?? 2, stopRaw = q.last * (1 - q.atr * mult / 100);
+    const stop = jp ? Math.round(stopRaw) : Math.round(stopRaw * 100) / 100;
     const r = sizePosition({ symbol: sym, buy: q.last, stop, risk, capital, rr });
     sizeHtml = `<h4>買う場合の目安（資金${yen(capital)}・許容損失${yen(risk)}の設定）</h4>
       <div>${r.fx && r.q ? `${r.q.toLocaleString("ja-JP")}株・購入金額 ${yen(r.amount)}／損切り価格 ${cur}${fmt(stop)}（損失 ${signedYen(-r.loss)}）`
@@ -932,7 +942,7 @@ function askRun(text, forced) {
       <ul><li>データ：Yahoo!ファイナンスの日足。過去検証は${esc(DATA.backtest.from)}以降</li>
       <li>過去の成績：サインの翌営業日の始値で買い、20営業日目の終値で売却した計算。1回${yen(btAmount)}の手数料を差し引き、配当・税金は含みません</li>
       <li>サインが何営業日か前のものは、検証の買うタイミングとずれています</li>
-      <li>損切り価格は「現在値 − 平均的な値動きの2倍」の仮の値です。決算予定日は変わることがあります。過去の結果は将来の利益を保証しません</li></ul></div>`;
+      <li>損切り価格は「現在値 − 平均的な値動きの${loadCalc().mult ?? 2}倍」の仮の値です（倍率は損切り計算の画面で変更できます）。決算予定日は変わることがあります。過去の結果は将来の利益を保証しません</li></ul></div>`;
   out.querySelectorAll("[data-askcalc]").forEach(b => b.onclick = () => { calcSym = b.dataset.askcalc; renderCalc(); showView("calc"); });
 }
 function renderAsk() {
