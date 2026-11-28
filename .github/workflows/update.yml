@@ -75,12 +75,33 @@ jobs:
         with:
           path: _site
 
+      # GitHub側の一時的な不調で「公開用ファイルが見つからない」と失敗することがあるため、
+      # 失敗したら少し待って最大2回やり直す
       - id: deployment
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - name: 反映に失敗したら待ってやり直し（1回目）
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 45
+
+      - id: deployment_retry1
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - name: 反映に失敗したら待ってやり直し（2回目）
+        if: steps.deployment.outcome == 'failure' && steps.deployment_retry1.outcome == 'failure'
+        run: sleep 90
+
+      - id: deployment_retry2
+        if: steps.deployment.outcome == 'failure' && steps.deployment_retry1.outcome == 'failure'
         uses: actions/deploy-pages@v4
 
       # 60日間更新がないと GitHub が自動実行を止めるため、週1回だけ空の記録を残す
+      # （ページの反映が失敗しても必ず動くよう always() をつける）
       - name: 自動停止の防止（毎週月曜）
-        if: github.event_name == 'schedule'
+        if: always() && github.event_name == 'schedule'
         run: |
           if [ "$(date -u +%u)" = "1" ] && [ "$(date -u +%H)" = "00" ]; then
             git config user.name "github-actions[bot]"
