@@ -1137,7 +1137,8 @@ function showView(v) {
 if (!DATA) {
   document.getElementById("grid").innerHTML = `<div class="empty">データがありません。collect.py を実行してください。</div>`;
 } else {
-  document.getElementById("updated").textContent = "最終更新: " + DATA.generated + "（1時間ごとに自動更新）";
+  document.getElementById("updated").textContent = "最終更新: " + DATA.generated + "（1時間ごとに自動更新）" +
+    (DATA.estimated?.length ? `　※日本株の${DATA.estimated.map(d => d.slice(5).replace("-", "/")).join("・")}の終値は目安（正式な値が届くと置き換わります）` : "");
   document.getElementById("mnews").innerHTML = newsList(DATA.marketNews);
   selected = DATA.tickers[0]?.symbol;
   let startView = "home";

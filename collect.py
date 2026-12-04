@@ -72,17 +72,68 @@ def init_db(conn):
 
 
 # ---------------------------------------------------------------- 株価
+ESTIMATED = set()  # 終値を1時間足で補った日（画面に「目安」と表示するため）
+
+
+def fill_missing_closes(frames):
+    """配信元の日足で終値だけ抜けた日を、1時間足の最後の値で補う（日本株・日経平均のみ）。
+
+    正式な終値が後から届けば、次の収集でそちらに置き換わる。
+    """
+    todo = {}
+    for s, df in frames.items():
+        if s.endswith(".T") or s == "^N225":
+            recent = df.tail(10)
+            days = [d for d in recent.index[recent["Close"].isna() & recent["Open"].notna()]]
+            if days:
+                todo[s] = days
+    if not todo:
+        return
+    raw = yf.download(list(todo), period="1mo", interval="1h", group_by="ticker",
+                      auto_adjust=False, progress=False, threads=True)
+    filled = 0
+    for s, days in todo.items():
+        try:
+            h = raw[s].dropna(subset=["Close"])
+        except KeyError:
+            continue
+        if h.empty:
+            continue
+        idx = h.index.tz_localize("UTC") if h.index.tz is None else h.index
+        dates = idx.tz_convert(TZ).strftime("%Y-%m-%d")
+        df = frames[s] = frames[s].copy()
+        for d in days:
+            day = d.strftime("%Y-%m-%d")
+            bars = h[dates == day]
+            if bars.empty:
+                continue
+            c = float(bars["Close"].iloc[-1])
+            df.loc[d, "Close"] = c
+            df.loc[d, "High"] = max(c, df.loc[d, "High"]) if pd.notna(df.loc[d, "High"]) else c
+            df.loc[d, "Low"] = min(c, df.loc[d, "Low"]) if pd.notna(df.loc[d, "Low"]) else c
+            ESTIMATED.add(day)
+            filled += 1
+    log.info("終値の抜けを1時間足で補完: %d件", filled)
+
+
 def fetch_prices(symbols, period, interval):
     raw = yf.download(
         symbols, period=period, interval=interval, group_by="ticker",
         auto_adjust=False, progress=False, threads=True,
     )
-    out = {}
+    frames = {}
     for s in symbols:
         try:
-            df = raw[s] if isinstance(raw.columns, pd.MultiIndex) else raw
+            frames[s] = raw[s] if isinstance(raw.columns, pd.MultiIndex) else raw
         except KeyError:
             continue
+    if interval == "1d":
+        try:
+            fill_missing_closes(frames)
+        except Exception:  # 補えなくても、届いている分の更新は続ける
+            log.exception("終値の補完に失敗")
+    out = {}
+    for s, df in frames.items():
         df = df.dropna(subset=["Close"])
         if not df.empty:
             out[s] = df
@@ -292,6 +343,7 @@ def build_dashboard(conn, config, earnings=None):
     earnings = earnings or {}
     payload = {
         "generated": datetime.now(JST).strftime("%Y-%m-%d %H:%M"),
+        "estimated": sorted(ESTIMATED),
         "marketNews": load_news(conn, MARKET, 20),
         "tickers": [],
     }
