@@ -8,6 +8,6 @@ site/
 _site/
 __pycache__/
 run_collect.bat
-.claude/
+.claude/settings.local.json
 通知の設定.txt
 earnings_cache.json
