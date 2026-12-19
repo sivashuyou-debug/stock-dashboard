@@ -116,6 +116,34 @@ def fill_missing_closes(frames):
     log.info("終値の抜けを1時間足で補完: %d件", filled)
 
 
+def fix_scale_glitches(df, max_days=5):
+    """日本株で、数日だけ桁が違う値（10分の1など）になった誤りを元の桁に戻す。
+
+    日本株は値幅制限があるため、1日で3倍や3分の1になって数日で元に戻る動きは配信元の誤りとみなす。
+    戻らない変化には手を付けない。
+    """
+    ok = df.index[df["Close"] > 0]
+    c = df.loc[ok, "Close"].to_numpy(dtype=float)
+    fixed, i = [], 1
+    while i < len(c):
+        r = c[i] / c[i - 1]
+        if 1 / 2.8 < r < 2.8:
+            i += 1
+            continue
+        for k in range(i + 1, min(i + max_days, len(c) - 1) + 1):
+            if 0.75 < r * c[k] / c[k - 1] < 1.33 and 0.7 < c[k] / c[i - 1] < 1.43:
+                factor = round(1 / r) if r < 1 else 1 / round(r)
+                fixed += [(d, factor) for d in ok[i:k]]
+                i = k
+                break
+        i += 1
+    if fixed:
+        df = df.copy()
+        for d, factor in fixed:
+            df.loc[d, ["Open", "High", "Low", "Close"]] *= factor
+    return df, [d for d, _ in fixed]
+
+
 def fetch_prices(symbols, period, interval):
     raw = yf.download(
         symbols, period=period, interval=interval, group_by="ticker",
@@ -135,6 +163,10 @@ def fetch_prices(symbols, period, interval):
     out = {}
     for s, df in frames.items():
         df = df.dropna(subset=["Close"])
+        if interval == "1d" and s.endswith(".T") and not df.empty:
+            df, days = fix_scale_glitches(df)
+            if days:
+                log.info("桁の誤りを補正 %s: %s", s, ", ".join(d.strftime("%Y-%m-%d") for d in days))
         if not df.empty:
             out[s] = df
     return out
@@ -332,9 +364,11 @@ def _r(v, n=4):
 
 
 def _load_daily(conn, symbol):
+    # 取り直しの範囲（10年）より古い行は、その後の株式分割が反映されず桁がずれるため使わない
     d = pd.read_sql(
-        "SELECT ts, open, high, low, close, volume FROM daily WHERE symbol=? ORDER BY ts",
-        conn, params=(symbol,),
+        """SELECT ts, open, high, low, close, volume FROM daily WHERE symbol=?
+           AND ts >= (SELECT date(MAX(ts), '-10 years', '+7 days') FROM daily WHERE symbol=?) ORDER BY ts""",
+        conn, params=(symbol, symbol),
     ).dropna(subset=["close"])
     return indicators(d).reset_index(drop=True) if len(d) else d
 
